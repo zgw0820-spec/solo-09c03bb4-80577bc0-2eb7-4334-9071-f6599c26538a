@@ -23,6 +23,18 @@ class SwitchRequest(BaseModel):
     head: str
 
 
+class TrialRequest(BaseModel):
+    # Exactly two candidate learning rates for the next Adam step.
+    lrs: list[float]
+    # Built-in dataset sample indices (0..N_SAMPLES-1) to compare on.
+    sample_indices: list[int]
+
+
+class TrialConfirmRequest(BaseModel):
+    trial_id: str
+    lr: float
+
+
 def create_app(state_dir: str | None = None) -> FastAPI:
     state_dir = state_dir or os.environ.get("STATE_DIR", "/data/head_state")
     trainer = Trainer(state_dir)
@@ -57,6 +69,20 @@ def create_app(state_dir: str | None = None) -> FastAPI:
     @app.post("/api/reset")
     async def reset() -> dict[str, Any]:
         return {"state": trainer.reset()}
+
+    @app.post("/api/trials")
+    async def create_trial(req: TrialRequest) -> dict[str, Any]:
+        # Read-only: computes two one-step Adam candidates without training.
+        trial = trainer.create_trial(req.lrs, req.sample_indices)
+        return {"trial": trial, "state": trainer.snapshot()}
+
+    @app.get("/api/trials/current")
+    async def get_current_trial() -> dict[str, Any]:
+        return {"trial": trainer.trial_as_dict(), "state": trainer.snapshot()}
+
+    @app.post("/api/trials/confirm")
+    async def confirm_trial(req: TrialConfirmRequest) -> dict[str, Any]:
+        return trainer.confirm_trial(req.trial_id, req.lr)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

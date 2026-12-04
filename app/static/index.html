@@ -121,6 +121,41 @@
   .live .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: pulse 1.8s infinite; }
   @keyframes pulse { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
   .stat-line { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  /* ---- 学习率试算 ---- */
+  .trial { margin-top: 18px; }
+  .trial-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 10.5px; color: var(--muted); letter-spacing: .05em; }
+  .field input {
+    background: #0b1219; border: 1px solid #1c2734; border-radius: 8px; color: var(--text);
+    padding: 9px 11px; font: inherit; font-size: 13px; min-width: 0;
+  }
+  .field input:focus { outline: none; border-color: #2b6f68; }
+  .field.lr { flex: 0 0 130px; }
+  .field.samples { flex: 1 1 260px; }
+  .trial-form .btn { flex: 0 0 auto; }
+  .trial-hint { font-size: 11.5px; color: #6d7f92; margin-top: 10px; line-height: 1.7; }
+  .trial-result { margin-top: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); padding: 14px 15px; }
+  .trial-meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .plan-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .plan-table th, .plan-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #1c2734; }
+  .plan-table th { font-size: 10.5px; color: var(--muted); font-weight: 500; letter-spacing: .05em; }
+  .plan-table td.num, .plan-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .tag-change { color: var(--warn); font-size: 10.5px; margin-left: 6px; }
+  .tag-same { color: #6d7f92; font-size: 10.5px; margin-left: 6px; }
+  .true-lbl { color: var(--muted); font-size: 11px; }
+  .trial-actions { display: flex; gap: 9px; margin-top: 13px; flex-wrap: wrap; }
+  .trial-actions .btn { flex: 1; min-width: 180px; }
+  .stale-banner {
+    border: 1px solid #5a4512; background: #201a08; color: var(--warn);
+    border-radius: 8px; padding: 9px 12px; font-size: 12px; margin-bottom: 10px;
+  }
+  .confirmed-banner {
+    border: 1px solid #1e5b45; background: #0c1f18; color: var(--ok);
+    border-radius: 8px; padding: 9px 12px; font-size: 12px; margin-bottom: 10px;
+  }
+  .lr-badge { color: var(--accent); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -145,6 +180,33 @@
       </section>
     </aside>
   </div>
+
+  <section class="panel trial">
+    <div class="panel-h"><span>学习率试算 · 下一步 Adam 不改训练状态</span></div>
+    <div class="panel-b">
+      <form class="trial-form" id="trial-form">
+        <div class="field lr">
+          <label for="lr1">学习率方案 A</label>
+          <input id="lr1" name="lr1" type="number" step="any" min="0" value="0.01" required />
+        </div>
+        <div class="field lr">
+          <label for="lr2">学习率方案 B</label>
+          <input id="lr2" name="lr2" type="number" step="any" min="0" value="0.1" required />
+        </div>
+        <div class="field samples">
+          <label for="sample-ids">内置样本编号（逗号分隔，0–191）</label>
+          <input id="sample-ids" name="sample-ids" type="text" value="0,1,2,3" required />
+        </div>
+        <button class="btn primary" type="submit" id="trial-run">对当前头试算一步</button>
+      </form>
+      <div class="trial-hint">
+        从当前头的同一份进度各试算一步 Adam，列出所选样本现在的分类与两种方案下的分类；
+        标 <span class="tag-change">改判</span> 表示该样本分类会变化。试算不写权重、不写 Adam、不增加步数，查看结果时仍可照常训练。
+        每次只能确认其中一个方案，确认即真正迈出这一步；原头之后再训练或系统重置后，旧试算不可再确认。
+      </div>
+      <div id="trial-result"></div>
+    </div>
+  </section>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -152,6 +214,7 @@
 const $ = (sel) => document.querySelector(sel);
 let busy = false;
 let state = null;
+let trial = null;
 
 function fmtBytes(n) {
   if (n === null || n === undefined) return "—";
@@ -259,6 +322,121 @@ function applyState(s) {
   renderSwitchLog(s);
 }
 
+function classCell(clsName, changed) {
+  return `${clsName}<span class="${changed ? "tag-change" : "tag-same"}">${changed ? "改判" : "不变"}</span>`;
+}
+
+function renderTrial() {
+  const box = $("#trial-result");
+  if (!trial) { box.innerHTML = ""; return; }
+  const st = trial.status || {};
+  const lrs = trial.plans.map(p => p.lr);
+  const rows = trial.samples.map((s) => {
+    const cells = s.plan_class.map((c, k) =>
+      `<td>${classCell(c, s.changed[k])}</td>`).join("");
+    return `<tr>
+      <td class="num">#${s.index}</td>
+      <td>${s.current_class}</td>
+      ${cells}
+      <td class="true-lbl">${s.true_class}</td>
+    </tr>`;
+  }).join("");
+  const banner = st.stale
+    ? `<div class="stale-banner">旧试算已失效：${st.reason || "原头进度已变化"}，不能再确认。可重新发起试算。</div>`
+    : (st.confirmed_lr !== null && st.confirmed_lr !== undefined
+        ? `<div class="confirmed-banner">✓ 已确认学习率 <span class="lr-badge">${st.confirmed_lr}</span> 的方案，该步已生效，不能重复确认。</div>`
+        : "");
+  const confirmBtns = (!st.stale && (st.confirmed_lr === null || st.confirmed_lr === undefined))
+    ? `<div class="trial-actions">
+        ${trial.plans.map((p) =>
+          `<button class="btn primary" data-act="confirm-trial" data-trial="${trial.id}" data-lr="${p.lr}">确认方案 lr=${p.lr}（迈出这一步）</button>`
+        ).join("")}
+      </div>` : "";
+  box.innerHTML = `
+    <div class="trial-result">
+      <div class="trial-meta">
+        <span class="pill on">${trial.head_display_name}头</span>
+        <span class="pill">基于第 ${trial.base_steps} 步进度</span>
+        <span class="pill">样本 ${trial.sample_indices.length} 个</span>
+        <span>试算后均为第 ${trial.plans[0].steps_after} 步</span>
+      </div>
+      ${banner}
+      <table class="plan-table">
+        <thead><tr>
+          <th class="num">样本</th><th>现在分类</th>
+          <th>方案 A · lr <span class="lr-badge">${lrs[0]}</span></th>
+          <th>方案 B · lr <span class="lr-badge">${lrs[1]}</span></th>
+          <th>真实标签</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      ${confirmBtns}
+    </div>`;
+}
+
+async function refreshTrial() {
+  try {
+    const r = await api("/api/trials/current");
+    trial = r.trial;
+    renderTrial();
+  } catch (e) {
+    toast("读取试算失败：" + e.message, true);
+  }
+}
+
+async function runTrial(ev) {
+  ev.preventDefault();
+  if (busy) return;
+  const lr1 = parseFloat($("#lr1").value);
+  const lr2 = parseFloat($("#lr2").value);
+  const ids = $("#sample-ids").value
+    .split(",").map(x => x.trim()).filter(x => x !== "").map(Number);
+  if (![lr1, lr2].every(v => Number.isFinite(v) && v > 0)) {
+    toast("两个学习率都必须是正数", true); return;
+  }
+  if (lr1 === lr2) { toast("两个学习率不能相同", true); return; }
+  if (ids.length === 0 || ids.some(i => !Number.isInteger(i))) {
+    toast("请填写至少一个整数样本编号", true); return;
+  }
+  busy = true;
+  try {
+    const r = await api("/api/trials", {
+      method: "POST",
+      body: JSON.stringify({ lrs: [lr1, lr2], sample_indices: ids }),
+    });
+    trial = r.trial;
+    applyState(r.state);
+    renderTrial();
+    toast(`已对 ${r.trial.head_display_name} 头完成两种方案的试算，训练状态未改变`);
+  } catch (e) {
+    if (e.body && e.body.state) applyState(e.body.state);
+    toast(e.message, true);
+  } finally {
+    busy = false;
+  }
+}
+
+async function confirmTrial(trialId, lr) {
+  if (busy) return;
+  busy = true;
+  try {
+    const r = await api("/api/trials/confirm", {
+      method: "POST",
+      body: JSON.stringify({ trial_id: trialId, lr }),
+    });
+    applyState(r.state);
+    trial = r.confirmed;
+    renderTrial();
+    toast(`已确认 lr=${lr} 的方案，权重、偏置、步数与 Adam 均按该试算生效`);
+  } catch (e) {
+    if (e.body && e.body.state) applyState(e.body.state);
+    toast(e.message, true);
+    await refreshTrial();
+  } finally {
+    busy = false;
+  }
+}
+
 async function refresh() {
   try {
     applyState(await api("/api/state"));
@@ -276,6 +454,7 @@ async function doStep(n) {
       applyState(r.state);
     }
     $("#mem").classList.add("flash");
+    await refreshTrial();
   } catch (e) {
     if (e.body && e.body.state) applyState(e.body.state);
     toast(e.message, true);
@@ -291,6 +470,7 @@ async function doSwitch(target) {
     const r = await api("/api/switch", { method: "POST", body: JSON.stringify({ head: target }) });
     applyState(r.state);
     toast(`已切换到 ${target}，峰值 ${fmtBytes(r.switch.peak_bytes)}`);
+    await refreshTrial();
   } catch (e) {
     if (e.body && e.body.state) applyState(e.body.state);
     toast(e.message, true);
@@ -305,6 +485,8 @@ async function doReset() {
   try {
     const r = await api("/api/reset", { method: "POST", body: JSON.stringify({}) });
     applyState(r.state);
+    trial = null;
+    renderTrial();
     toast("已重置：权重与 Adam 状态清零");
   } catch (e) {
     toast(e.message, true);
@@ -322,6 +504,7 @@ document.addEventListener("click", (ev) => {
     if (act === "step") doStep(1);
     else if (act === "step-10") doStep(10);
     else if (act === "switch") doSwitch(btn.dataset.target);
+    else if (act === "confirm-trial") confirmTrial(btn.dataset.trial, parseFloat(btn.dataset.lr));
     return;
   }
   if (card) {
@@ -329,6 +512,8 @@ document.addEventListener("click", (ev) => {
     if (name && name !== state?.active_head) doSwitch(name);
   }
 });
+
+$("#trial-form").addEventListener("submit", runTrial);
 
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" || ev.key === " ") {
@@ -338,6 +523,7 @@ document.addEventListener("keydown", (ev) => {
 });
 
 refresh();
+refreshTrial();
 </script>
 </body>
 </html>
