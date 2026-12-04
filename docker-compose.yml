@@ -1,0 +1,24 @@
+services:
+  trainer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dual-head-trainer:local
+    container_name: dual-head-trainer
+    ports:
+      - "8000:8000"
+    environment:
+      STATE_DIR: /data/head_state
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - head-state:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  head-state:
